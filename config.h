@@ -10,6 +10,11 @@ constexpr int MAX_NAME      = 16;   // max process / file name length (incl. '\0
 constexpr int TRACE_SIZE    = 128;  // entries in the circular trace buffer
 constexpr int TRACE_TEXT    = 72;   // max characters per trace entry
 
-// Reserved for the memory manager (not implemented in this skeleton yet)
+// Kernel memory manager: fixed-size blocks
 constexpr int MEM_BLOCKS     = 64;
 constexpr int MEM_BLOCK_SIZE = 256;
+
+// IPC and modules
+constexpr int MBOX_SIZE    = 8;    // messages a mailbox can hold
+constexpr int MAX_MODULES  = 8;    // modules that can be registered
+constexpr int METRICS_TEXT = 64;   // length of a module's `top` line

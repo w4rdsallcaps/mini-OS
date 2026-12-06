@@ -2,6 +2,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include "mem.h"
+#include "ipc.h"
 
 uint32_t g_ticks = 0;
 bool     g_paused = false;
@@ -83,7 +85,7 @@ PCB* proc_find(int pid) {
     return nullptr;
 }
 
-int proc_create(const char* name, int burst) {
+int proc_create(const char* name, int burst, int mem_blocks, TaskStep step, const char* entry_name) {
     int slot = -1;
     for (int i = 0; i < MAX_PROCS && slot < 0; i++)
         if (!g_procs[i].in_use) slot = i;
@@ -91,19 +93,26 @@ int proc_create(const char* name, int burst) {
         if (g_procs[i].state == P_EXIT) slot = i;
     if (slot < 0) return -1;
 
+    int pid = g_next_pid;
+    if (mem_alloc(pid, mem_blocks) < 0) return -2;       // all-or-nothing memory request
+    g_next_pid++;
+
     PCB& p = g_procs[slot];
     memset(&p, 0, sizeof(p));
     p.in_use = true;
-    p.pid = g_next_pid++;
+    p.pid = pid;
     strncpy(p.name, name, MAX_NAME - 1);
     p.state = P_NEW;
     p.burst_left = burst;
     p.cpu = -1;
     p.created_tick = g_ticks;
-    p.entry_name = (burst < 0) ? "shell_task" : "workload_step";
-    trace_log("PID %d (%s) created: NEW", p.pid, p.name);
+    p.entry_name = entry_name;
+    p.step = step;
+    p.mem_blocks = mem_blocks;
+    ipc_reset(&p);                                       // empty mailbox
+    trace_log("PID %d (%s) created: NEW, %d block(s)", p.pid, p.name, mem_blocks);
 
-    p.state = P_READY;                    // admitted immediately
+    p.state = P_READY;                                   // admitted immediately
     rq_push(p.pid);
     trace_log("PID %d (%s) NEW -> READY", p.pid, p.name);
     return p.pid;
@@ -116,7 +125,29 @@ bool proc_kill(int pid) {
     if (p->cpu >= 0) { g_cpus[p->cpu].current_pid = -1; p->cpu = -1; }
     trace_log("PID %d (%s) %s -> EXIT (killed)", p->pid, p->name, state_name(p->state));
     p->state = P_EXIT;
+    p->waiting_for[0] = '\0';
+    mem_free_all(p->pid);
     return true;
+}
+
+// ---- blocking / waking: the heart of BLOCKED state ----
+void proc_block(PCB* p, const char* waiting_for) {
+    if (p->state == P_EXIT || p->state == P_BLOCKED) return;
+    if (p->state == P_READY) rq_remove(p->pid);
+    if (p->cpu >= 0) { g_cpus[p->cpu].current_pid = -1; p->cpu = -1; }   // give up the CPU
+    trace_log("PID %d (%s) %s -> BLOCKED (waiting for %s)", p->pid, p->name,
+              state_name(p->state), waiting_for);
+    p->state = P_BLOCKED;
+    strncpy(p->waiting_for, waiting_for, sizeof(p->waiting_for) - 1);
+    p->waiting_for[sizeof(p->waiting_for) - 1] = '\0';
+}
+
+void proc_wake(PCB* p) {
+    if (p->state != P_BLOCKED) return;
+    trace_log("PID %d (%s) BLOCKED -> READY (message arrived)", p->pid, p->name);
+    p->state = P_READY;
+    p->waiting_for[0] = '\0';
+    rq_push(p->pid);
 }
 
 // ============================================================ scheduler (Round Robin)
@@ -142,6 +173,8 @@ static void schedule_cpu(int c) {
     cpu.busy_ticks++;
     if (p->burst_left > 0) p->burst_left--;
     p->quantum_left--;
+    if (p->step) p->step(*p);                          // run the task for this tick
+    if (p->state != P_RUNNING) return;                 // it blocked (or was killed) during its step
 
     // 3. what happened this tick?
     if (p->burst_left == 0) {                          // finished its work
@@ -149,6 +182,7 @@ static void schedule_cpu(int c) {
         p->state = P_EXIT;
         p->cpu = -1;
         cpu.current_pid = -1;
+        mem_free_all(p->pid);
     } else if (p->quantum_left == 0) {                 // time slice used up
         if (g_rq_count > 0) {                          // someone else is waiting: preempt
             trace_log("CPU%d quantum expired: PID %d (%s) RUNNING -> READY", c, p->pid, p->name);
@@ -165,7 +199,8 @@ static void schedule_cpu(int c) {
 void kernel_init() {
     memset(g_procs, 0, sizeof(g_procs));
     for (int c = 0; c < NUM_CPUS; c++) g_cpus[c] = {-1, 0, 0};
-    proc_create("shell", -1);                          // PID 1: the shell task, runs forever
+    mem_init();
+    proc_create("shell", -1, 1, nullptr, "shell_task");   // PID 1: the shell task, runs forever
 }
 
 // One call = one real tick period. Honors pause / step.

@@ -6,10 +6,12 @@
 #include "kernel.h"
 #include "shell.h"
 #include "platform.h"
+#include "module.h"
 
 int main() {
     platform_init();
     kernel_init();
+    modules_init();
     shell_init();
 
     const int tick_ms = 1000 / TICK_RATE_HZ;
@@ -22,6 +24,7 @@ int main() {
             if (c == -2) { input_open = false; break; }
             shell_feed(c);
         }
+        shell_poll();                       // module replies, even while paused
         uint64_t now = platform_now_ms();
         while (now >= next_tick) {          // catch up if we fell behind
             kernel_clock();
@@ -30,7 +33,6 @@ int main() {
         fflush(stdout);
         platform_sleep_ms(5);
     }
-    //hello this is asschecks
     printf("\nSolus OS halted.\n");
     platform_shutdown();
     return 0;

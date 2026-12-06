@@ -9,8 +9,10 @@ enum MsgType : uint8_t {
     // shell <-> fs_server (file management module)
     FS_CREATE, FS_DELETE, FS_RENAME, FS_OPEN, FS_CLOSE, FS_READ, FS_WRITE,
     FS_LIST, FS_MAP, FS_STAT, FS_REPLY,
-    // module -> kernel
-    KERN_MEM_ALLOC, KERN_TRACE, KERN_METRICS
+    // module -> kernel (kernel calls: dst_pid = 0)
+    KERN_MEM_ALLOC, KERN_TRACE, KERN_METRICS,
+    // shell <-> any module (generic command / reply)
+    MOD_CMD, MOD_REPLY
 };
 
 struct Message {

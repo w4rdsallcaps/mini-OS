@@ -1,14 +1,20 @@
 #include "shell.h"
 #include "kernel.h"
 #include "config.h"
+#include "mem.h"
+#include "ipc.h"
+#include "module.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <sstream>
 
 static std::string g_line;
 static bool g_quit = false;
+static bool g_waiting = false;      // shell is BLOCKED, waiting for a module's reply
+static int  g_wait_pid = 0;
 
 bool shell_should_quit() { return g_quit; }
 static void prompt() { printf("solus> "); fflush(stdout); }
@@ -24,10 +30,16 @@ static void bar(int pct) {                       // [####......] 40%
 // ------------------------------------------------------------ commands
 static void cmd_help() {
     printf("General  : help, clear, time, exit\n"
-           "Processes: ps, ps <pid>, top, spawn <name> [burst], kill <pid>\n"
-           "Memory   : mem                      (TODO: memory manager)\n"
+           "Processes: ps, ps <pid>, top, spawn <name> [burst] [blocks], kill <pid>\n"
+           "Memory   : mem\n"
            "Debug    : trace [n], trace on|off, pause, step [n], resume\n"
-           "Module   : run <module>             (TODO: module hook)\n");
+           "Module   : run <module>   (run alone lists modules)\n");
+    for (int i = 0; i < module_count(); i++) {
+        Module* m = module_at(i);
+        printf("  module %-8s commands:", m->name);
+        for (int c = 0; m->commands && m->commands[c]; c++) printf(" %s", m->commands[c]);
+        printf("\n");
+    }
 }
 
 static void cmd_time() {
@@ -56,8 +68,8 @@ static void cmd_ps_one(int pid) {
     printf("CPU ticks    : %u\n", p->cpu_ticks);
     printf("Burst left   : %d%s\n", p->burst_left, p->burst_left < 0 ? " (runs forever)" : "");
     printf("Created at   : tick %u\n", p->created_tick);
-    printf("Mailbox len  : %d   (TODO: IPC)\n", p->mailbox_len);
-    printf("Memory held  : %d blocks   (TODO: memory manager)\n", p->mem_blocks);
+    printf("Mailbox len  : %d\n", p->mailbox_len);
+    printf("Memory held  : %d block(s)\n", p->mem_blocks);
 }
 
 static void cmd_top() {
@@ -74,8 +86,18 @@ static void cmd_top() {
         else printf("  idle");
         printf("\n");
     }
-    printf("-- Memory --\n(memory manager not implemented yet)\n");
-    printf("-- Module --\n(no module running)\n");
+    printf("-- Memory --\n");
+    printf("Total %d | Used %d | Free %d blocks  ", mem_total(), mem_used(), mem_free());
+    bar(100 * mem_used() / mem_total());
+    printf("\n-- Module --\n");
+    bool any = false;
+    PCB* t = proc_table();
+    for (int i = 0; i < MAX_PROCS; i++)
+        if (t[i].in_use && t[i].state != P_EXIT && t[i].metrics[0]) {
+            printf("PID %d %s: %s\n", t[i].pid, t[i].name, t[i].metrics);
+            any = true;
+        }
+    if (!any) printf("(no module running)\n");
 }
 
 static void execute(const std::string& line) {
@@ -95,12 +117,14 @@ static void execute(const std::string& line) {
     }
     else if (cmd == "top") cmd_top();
     else if (cmd == "spawn") {
-        if (a.size() < 2) { printf("usage: spawn <name> [burst_ticks]\n"); return; }
+        if (a.size() < 2) { printf("usage: spawn <name> [burst_ticks] [mem_blocks]\n"); return; }
         int burst = (a.size() > 2) ? atoi(a[2].c_str()) : 10;
-        if (burst <= 0) { printf("spawn: burst must be a positive number\n"); return; }
-        int pid = proc_create(a[1].c_str(), burst);
-        if (pid < 0) printf("spawn: process table full\n");
-        else printf("spawned PID %d (%s), burst %d ticks\n", pid, a[1].c_str(), burst);
+        int blocks = (a.size() > 3) ? atoi(a[3].c_str()) : 1;
+        if (burst <= 0 || blocks < 0) { printf("spawn: burst must be > 0 and blocks >= 0\n"); return; }
+        int pid = proc_create(a[1].c_str(), burst, blocks);
+        if (pid == -1) printf("spawn: process table full\n");
+        else if (pid == -2) printf("spawn: not enough free memory blocks (%d free)\n", mem_free());
+        else printf("spawned PID %d (%s), burst %d ticks, %d block(s)\n", pid, a[1].c_str(), burst, blocks);
     }
     else if (cmd == "kill") {
         if (a.size() < 2) { printf("usage: kill <pid>\n"); return; }
@@ -123,8 +147,39 @@ static void execute(const std::string& line) {
         g_steps_left = n;
         printf("stepping %d tick(s), then pausing...\n", n);
     }
-    else if (cmd == "mem") printf("mem: memory manager not implemented yet (TODO)\n");
-    else if (cmd == "run") printf("run: module hook not implemented yet (TODO)\n");
+    else if (cmd == "mem") mem_print();
+    else if (cmd == "run") {
+        if (a.size() < 2) {
+            printf("modules:\n");
+            for (int i = 0; i < module_count(); i++)
+                printf("  %-8s %s%s\n", module_at(i)->name, module_at(i)->description,
+                       module_running(module_at(i)) ? "  [running]" : "");
+            return;
+        }
+        Module* m = module_find(a[1].c_str());
+        if (!m) { printf("run: no module named '%s' (try: run)\n", a[1].c_str()); return; }
+        int pid = module_run(m);
+        if (pid > 0) printf("module '%s' started as PID %d\n", m->name, pid);
+        else if (pid == -3) printf("run: module '%s' is already running (PID %d)\n", m->name, m->pid);
+        else if (pid == -2) printf("run: not enough free memory blocks\n");
+        else printf("run: process table full\n");
+    }
+    else if (Module* m = module_find_command(cmd.c_str())) {
+        // A module's own command: forward the whole line to the module as a MOD_CMD message.
+        if (!module_running(m)) { printf("start the module first: run %s\n", m->name); return; }
+        if (g_waiting) { printf("shell is still waiting for the previous reply\n"); return; }
+        Message msg;
+        memset(&msg, 0, sizeof(msg));
+        msg.type = MOD_CMD;
+        strncpy(msg.name, cmd.c_str(), sizeof(msg.name) - 1);
+        strncpy(msg.payload, line.c_str(), sizeof(msg.payload) - 1);
+        if (ipc_send(1, m->pid, msg) != IPC_OK) { printf("send failed (module mailbox full?)\n"); return; }
+        g_waiting = true;
+        g_wait_pid = m->pid;
+        char why[24];
+        snprintf(why, sizeof(why), "reply:%s", m->name);
+        proc_block(proc_find(1), why);            // the shell is BLOCKED until the reply arrives
+    }
     else printf("unknown command '%s' (type help)\n", cmd.c_str());
 }
 
@@ -148,4 +203,31 @@ void shell_feed(int ch) {
         putchar(ch);
         fflush(stdout);
     }
+}
+
+// Called every pass of the main loop (even while paused): collects module replies.
+// The shell stays responsive, but is BLOCKED (see ps) until the module has actually run
+// and answered, which needs scheduler ticks.
+void shell_poll() {
+    if (!g_waiting) return;
+    PCB* sh = proc_find(1);
+    Message m;
+    bool printed = false;
+    while (ipc_receive(1, &m, false) == 1) {
+        if (m.type == MOD_REPLY) {
+            printf("\r\x1b[K%s\n", m.payload);
+            printed = true;
+            if (m.arg1 == 0) g_waiting = false;           // last line of the reply
+        }
+    }
+    if (g_waiting) {                                     // module died before answering?
+        PCB* mp = proc_find(g_wait_pid);
+        if (!mp || mp->state == P_EXIT) {
+            printf("\r\x1b[K[shell] module ended before replying\n");
+            g_waiting = false;
+            printed = true;
+            if (sh) proc_wake(sh);
+        }
+    }
+    if (printed) { printf("solus> %s", g_line.c_str()); fflush(stdout); }
 }
