@@ -30,6 +30,7 @@ int main() {
         fflush(stdout);
         platform_sleep_ms(5);
     }
+    //hello this is asschecks
     printf("\nSolus OS halted.\n");
     platform_shutdown();
     return 0;
