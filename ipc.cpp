@@ -32,6 +32,7 @@ const char* msg_type_name(int t) {
         case KERN_TRACE:     return "KERN_TRACE";
         case KERN_METRICS:   return "KERN_METRICS";
         case MOD_CMD:   return "MOD_CMD";     case MOD_REPLY: return "MOD_REPLY";
+        case USER_MSG:  return "USER_MSG";
     }
     return "MSG?";
 }

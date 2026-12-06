@@ -41,11 +41,7 @@ void mem_free_all(int pid) {
     if (freed) trace_log("MEM free PID %d: %d block(s), %d free", pid, freed, mem_free());
 }
 
-static char owner_char(int pid) {
-    if (pid == 0) return '.';
-    if (pid < 10) return (char)('0' + pid);
-    return (char)('A' + (pid - 10) % 26);
-}
+static char owner_char(int pid) { return pid_char(pid); }   // same characters as `gantt`
 
 void mem_print() {
     printf("Memory: %d blocks x %d B = %d B | used %d | free %d\n",
