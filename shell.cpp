@@ -5,6 +5,7 @@
 #include "ipc.h"
 #include "module.h"
 #include "workload.h"
+#include "fs_shell.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -276,6 +277,9 @@ static void execute(const std::string& line) {
         else if (pid == -2) printf("run: not enough free memory blocks\n");
         else printf("run: process table full\n");
     }
+    else if (fs_shell_try_execute(a, line, g_waiting, g_wait_pid)) {
+        //handled by fs_shell
+    }
     else if (Module* m = module_find_command(cmd.c_str())) {
         // A module's own command: forward the whole line to the module as a MOD_CMD message.
         if (!module_running(m)) { printf("start the module first: run %s\n", m->name); return; }
@@ -336,12 +340,15 @@ void shell_poll() {
             printf("\r\x1b[K%s\n", m.payload);
             printed = true;
             if (m.arg1 == 0) g_waiting = false;           // last line of the reply
+        }else if (m.type ==FS_REPLY) {
+            if (fs_shell_on_reply(m, g_waiting)) printed = true;
         }
     }
     if (g_waiting) {                                     // module died before answering?
         PCB* mp = proc_find(g_wait_pid);
         if (!mp || mp->state == P_EXIT) {
             printf("\r\x1b[K[shell] module ended before replying\n");
+            fs_shell_abort();
             g_waiting = false;
             printed = true;
             if (sh) proc_wake(sh, "module ended");
