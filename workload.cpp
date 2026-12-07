@@ -16,6 +16,10 @@ static const Script g_scripts[] = {
       { {OP_WORK, 3}, {OP_WAIT, 0}, {OP_WORK, 2} } },
     { "server", "forever: WORK 2, WAIT for a message, repeat",    1, 3,
       { {OP_WORK, 2}, {OP_WAIT, 0}, {OP_LOOP, 0} } },
+    { "fs_busy", "background compute during FS demo: WORK 12",       2, 1,
+      { {OP_WORK, 12} } },
+    { "fs_burst","interleaved work/wait for Gantt demo",             1, 4,
+      { {OP_WORK, 4}, {OP_WAIT, 0}, {OP_WORK, 4}, {OP_LOOP, 0} } },
 };
 static const int g_nscripts = (int)(sizeof(g_scripts) / sizeof(g_scripts[0]));
 

@@ -1,5 +1,6 @@
 #include "module.h"
 #include "demo_module.h"
+#include "fs_mock.h"
 #include <cstring>
 
 static Module g_modules[MAX_MODULES];
@@ -39,5 +40,6 @@ int module_run(Module* m) {
 // >>> Add your module here: one register call per module. <<<
 void modules_init() {
     register_demo_module();
+    register_fs_mock();
     // register_fs_module();     // <- the File Management module (fs_server) goes here
 }
