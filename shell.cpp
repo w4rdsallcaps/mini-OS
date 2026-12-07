@@ -74,7 +74,9 @@ static void cmd_help() {
            "Memory   : mem\n"
            "Debug    : trace [n], trace on|off, pause, step [n], resume\n"
            "           (step also pauses when the system is running)\n"
-           "Module   : run <module>   (run alone lists modules)\n");
+           "Module   : run <module>   (run alone lists modules)\n"
+           "File Sys : touch <f>, rm <f>, mv <o> <n>, open <f>, close <fd>\n"
+           "           write <f> <text>, cat <f>, ls, fsmap, fsstat\n");
     for (int i = 0; i < module_count(); i++) {
         Module* m = module_at(i);
         printf("  module %-8s commands:", m->name);

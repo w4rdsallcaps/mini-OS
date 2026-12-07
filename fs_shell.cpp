@@ -6,22 +6,27 @@
 #include <cstdlib>
 #include <cstring>
 #include <climits>
+#include <string>
 #include <vector>
 
 static const int SHELL_PID = 1;
+static const int CHUNK_MAX = 63; // sizeof(Message::payload) - 1
 
-// State machine for multi-step commands (`write` and `cat`: OPEN -> READ/WRITE -> CLOSE)
 enum SeqMode { SEQ_NONE = 0, SEQ_WRITE, SEQ_CAT };
-static SeqMode     g_seq_mode = SEQ_NONE;
-static int         g_seq_step = 0;       // 1 = waiting for OPEN, 2 = waiting for READ/WRITE, 3 = waiting for CLOSE
-static int         g_seq_fd   = -1;
-static std::string g_seq_data;           // text to write for SEQ_WRITE
-static int         g_fs_pid   = 0;
+static SeqMode     g_seq_mode    = SEQ_NONE;
+static int         g_seq_step    = 0;       // 1 = OPEN, 2 = READ/WRITE loop, 3 = CLOSE
+static int         g_seq_fd      = -1;
+static std::string g_seq_data;
+static size_t      g_seq_offset  = 0;
+static int         g_seq_total   = 0;
+static int         g_fs_pid      = 0;
 
 void fs_shell_abort() {
-    g_seq_mode = SEQ_NONE;
-    g_seq_step = 0;
-    g_seq_fd   = -1;
+    g_seq_mode   = SEQ_NONE;
+    g_seq_step   = 0;
+    g_seq_fd     = -1;
+    g_seq_offset = 0;
+    g_seq_total  = 0;
     g_seq_data.clear();
 }
 
@@ -33,14 +38,22 @@ static bool is_fs_command(const std::string& cmd) {
 }
 
 static bool send_fs_msg(int dst_pid, uint8_t type, int32_t arg1, int32_t arg2,
-                        const char* name, const char* payload) {
+                        const char* name, const char* payload, int len = -1) {
     Message msg;
     memset(&msg, 0, sizeof(msg));
     msg.type = type;
     msg.arg1 = arg1;
     msg.arg2 = arg2;
-    if (name)    snprintf(msg.name, sizeof(msg.name), "%s", name);
-    if (payload) snprintf(msg.payload, sizeof(msg.payload), "%s", payload);
+    if (name) snprintf(msg.name, sizeof(msg.name), "%s", name);
+    if (payload) {
+        if (len >= 0) {
+            if (len > CHUNK_MAX) len = CHUNK_MAX;
+            memcpy(msg.payload, payload, (size_t)len);
+            msg.payload[len] = '\0';
+        } else {
+            snprintf(msg.payload, sizeof(msg.payload), "%s", payload);
+        }
+    }
     return ipc_send(SHELL_PID, dst_pid, msg) == IPC_OK;
 }
 
@@ -50,6 +63,14 @@ static bool valid_name(const std::string& s, const char* cmd) {
         return false;
     }
     return true;
+}
+
+static void send_next_write_chunk() {
+    size_t rem = g_seq_data.size() - g_seq_offset;
+    int chunk = (rem > (size_t)CHUNK_MAX) ? CHUNK_MAX : (int)rem;
+    send_fs_msg(g_fs_pid, FS_WRITE, g_seq_fd, chunk, nullptr,
+                g_seq_data.data() + g_seq_offset, chunk);
+    g_seq_offset += (size_t)chunk;
 }
 
 bool fs_shell_try_execute(const std::vector<std::string>& a,
@@ -118,10 +139,6 @@ bool fs_shell_try_execute(const std::vector<std::string>& a,
         size_t pos = line.find(a[1], line.find(a[0]) + a[0].size()) + a[1].size();
         while (pos < line.size() && line[pos] == ' ') pos++;
         g_seq_data = line.substr(pos);
-        if (g_seq_data.size() > 63) {
-            g_seq_data.resize(63);
-            printf("write: text truncated to 63 characters\n");
-        }
         g_seq_mode = SEQ_WRITE;
         g_seq_step = 1;
         sent = send_fs_msg(g_fs_pid, FS_OPEN, 0, 0, a[1].c_str(), nullptr);
@@ -147,10 +164,8 @@ bool fs_shell_try_execute(const std::vector<std::string>& a,
 }
 
 bool fs_shell_on_reply(const Message& m, bool& still_waiting) {
-    // 1. Handle multi-step compound commands (write / cat)
     if (g_seq_mode != SEQ_NONE) {
         if (m.status < 0) {
-            // An error occurred mid-sequence; print error and close fd if already open
             printf("\r\x1b[K%s\n", m.payload[0] ? m.payload : "ERR: file operation failed");
             if (g_seq_step == 2 && g_seq_fd >= 0) {
                 g_seq_step = 3;
@@ -164,35 +179,50 @@ bool fs_shell_on_reply(const Message& m, bool& still_waiting) {
         }
 
         if (g_seq_step == 1) {
-            // FS_OPEN succeeded -> now send FS_WRITE or FS_READ
-            g_seq_fd = m.arg1;
+            g_seq_fd   = m.arg1;
             g_seq_step = 2;
             if (g_seq_mode == SEQ_WRITE) {
-                send_fs_msg(g_fs_pid, FS_WRITE, g_seq_fd, (int32_t)g_seq_data.size(),
-                            nullptr, g_seq_data.c_str());
+                send_next_write_chunk();
             } else {
-                send_fs_msg(g_fs_pid, FS_READ, g_seq_fd, 63, nullptr, nullptr);
+                send_fs_msg(g_fs_pid, FS_READ, g_seq_fd, CHUNK_MAX, nullptr, nullptr);
             }
             still_waiting = true;
-            return false; // nothing to print yet
+            return false;
         }
         else if (g_seq_step == 2) {
-            // FS_WRITE or FS_READ succeeded -> print result and send FS_CLOSE
-            printf("\r\x1b[K%s\n", m.payload);
+            if (g_seq_mode == SEQ_WRITE) {
+                g_seq_total += (m.arg1 > 0) ? m.arg1 : 0;
+                if (g_seq_offset < g_seq_data.size()) {
+                    send_next_write_chunk();
+                    still_waiting = true;
+                    return false;
+                }
+                printf("\r\x1b[KOK: %d bytes written\n", g_seq_total);
+            } else {
+                if (m.arg1 > 0) {
+                    printf("\r\x1b[K%.*s", m.arg1, m.payload);
+                    g_seq_total += m.arg1;
+                }
+                if (m.arg1 == CHUNK_MAX) {
+                    send_fs_msg(g_fs_pid, FS_READ, g_seq_fd, CHUNK_MAX, nullptr, nullptr);
+                    still_waiting = true;
+                    return false;
+                }
+                if (g_seq_total > 0) printf("\n");
+                else printf("\r\x1b[K(empty file)\n");
+            }
             g_seq_step = 3;
             send_fs_msg(g_fs_pid, FS_CLOSE, g_seq_fd, 0, nullptr, nullptr);
             still_waiting = true;
             return true;
         }
         else if (g_seq_step == 3) {
-            // FS_CLOSE succeeded -> sequence finished!
             fs_shell_abort();
             still_waiting = false;
             return false;
         }
     }
 
-    // 2. Standard single-step command reply (or multi-line FS_LIST / FS_MAP)
     printf("\r\x1b[K%s\n", m.payload);
     if (m.arg2 == 0) still_waiting = false;
     return true;
