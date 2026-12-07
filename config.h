@@ -15,6 +15,9 @@ constexpr int MEM_BLOCKS     = 64;
 constexpr int MEM_BLOCK_SIZE = 256;
 
 // IPC and modules
-constexpr int MBOX_SIZE    = 8;    // messages a mailbox can hold
+constexpr int MBOX_SIZE    = 40;   // messages a mailbox can hold (ls/fsmap send many reply lines)
 constexpr int MAX_MODULES  = 8;    // modules that can be registered
 constexpr int METRICS_TEXT = 64;   // length of a module's `top` line
+
+// Debug displays
+constexpr int GANTT_LEN    = 60;   // ticks of CPU history kept for the `gantt` command

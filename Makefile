@@ -1,9 +1,11 @@
 # Linux/macOS or MSYS2/MinGW:  make    (produces solus or solus.exe)
+# Every .cpp in this folder is built (tests/ is a subfolder, so its programs are not included).
 CXX ?= g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -O2
-SRC = main.cpp kernel.cpp shell.cpp platform.cpp mem.cpp ipc.cpp module.cpp demo_module.cpp
+SRC = $(wildcard *.cpp)
+HDR = $(wildcard *.h)
 
-solus: $(SRC) config.h kernel.h shell.h platform.h message.h mem.h ipc.h module.h demo_module.h
+solus: $(SRC) $(HDR)
 	$(CXX) $(CXXFLAGS) -o $@ $(SRC)
 
 clean:

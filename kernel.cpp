@@ -76,6 +76,54 @@ static void rq_remove(int pid) {            // used by kill
     for (int i = 0; i < k; i++) rq_push(keep[i]);
 }
 
+// Copies the ready queue into out[] (front of the queue first), for `top`. Returns how many.
+int rq_snapshot(int* out, int max) {
+    int n = (g_rq_count < max) ? g_rq_count : max;
+    for (int i = 0; i < n; i++) out[i] = g_rq[(g_rq_head + i) % MAX_PROCS];
+    return n;
+}
+
+// One display character per PID: '.' = none, 1-9, then A-Z (wraps). Used by mem and gantt.
+char pid_char(int pid) {
+    if (pid <= 0) return '.';
+    if (pid < 10) return (char)('0' + pid);
+    return (char)('A' + (pid - 10) % 26);
+}
+
+// ============================================================ Gantt history
+// g_gantt[c][t % GANTT_LEN] = PID that ran on CPU c during tick t (0 = idle).
+static int g_gantt[NUM_CPUS][GANTT_LEN];
+
+void gantt_print(int n) {
+    if (n > GANTT_LEN) n = GANTT_LEN;
+    if (n > (int)g_ticks) n = (int)g_ticks;
+    if (n <= 0) { printf("(no ticks yet)\n"); return; }
+    uint32_t first = g_ticks - (uint32_t)n + 1;
+    printf("Gantt chart, ticks %u..%u (1 column = 1 tick, '.' = idle, '|' = every 10th tick)\n",
+           first, g_ticks);
+    printf("      ");
+    for (uint32_t t = first; t <= g_ticks; t++) putchar(t % 10 == 0 ? '|' : ' ');
+    printf("\n");
+    int seen[32], nseen = 0;                             // distinct PIDs shown (for the legend)
+    for (int c = 0; c < NUM_CPUS; c++) {
+        printf("CPU%d  ", c);
+        for (uint32_t t = first; t <= g_ticks; t++) {
+            int pid = g_gantt[c][t % GANTT_LEN];
+            putchar(pid_char(pid));
+            bool known = (pid == 0);
+            for (int i = 0; i < nseen && !known; i++) known = (seen[i] == pid);
+            if (!known && nseen < 32) seen[nseen++] = pid;
+        }
+        printf("\n");
+    }
+    printf("Legend:");
+    for (int i = 0; i < nseen; i++) {
+        PCB* p = proc_find(seen[i]);
+        printf(" %c=%s(PID %d)", pid_char(seen[i]), p ? p->name : "?", seen[i]);
+    }
+    printf("\n");
+}
+
 // ============================================================ process table
 PCB* proc_table() { return g_procs; }
 
@@ -109,6 +157,7 @@ int proc_create(const char* name, int burst, int mem_blocks, TaskStep step, cons
     p.entry_name = entry_name;
     p.step = step;
     p.mem_blocks = mem_blocks;
+    p.script_id = -1;                                    // not a scripted workload (workload.cpp sets it)
     ipc_reset(&p);                                       // empty mailbox
     trace_log("PID %d (%s) created: NEW, %d block(s)", p.pid, p.name, mem_blocks);
 
@@ -142,9 +191,9 @@ void proc_block(PCB* p, const char* waiting_for) {
     p->waiting_for[sizeof(p->waiting_for) - 1] = '\0';
 }
 
-void proc_wake(PCB* p) {
+void proc_wake(PCB* p, const char* reason) {
     if (p->state != P_BLOCKED) return;
-    trace_log("PID %d (%s) BLOCKED -> READY (message arrived)", p->pid, p->name);
+    trace_log("PID %d (%s) BLOCKED -> READY (%s)", p->pid, p->name, reason);
     p->state = P_READY;
     p->waiting_for[0] = '\0';
     rq_push(p->pid);
@@ -154,6 +203,8 @@ void proc_wake(PCB* p) {
 static void schedule_cpu(int c) {
     CPU& cpu = g_cpus[c];
     cpu.total_ticks++;
+    int& gantt_slot = g_gantt[c][g_ticks % GANTT_LEN];
+    gantt_slot = 0;                                    // idle unless a process runs below
 
     // 1. idle CPU: dispatch the next READY process
     if (cpu.current_pid < 0) {
@@ -171,6 +222,7 @@ static void schedule_cpu(int c) {
     PCB* p = proc_find(cpu.current_pid);
     p->cpu_ticks++;
     cpu.busy_ticks++;
+    gantt_slot = p->pid;                               // record it for the Gantt chart
     if (p->burst_left > 0) p->burst_left--;
     p->quantum_left--;
     if (p->step) p->step(*p);                          // run the task for this tick
@@ -196,11 +248,13 @@ static void schedule_cpu(int c) {
     }
 }
 
-void kernel_init() {
+void kernel_init(TaskStep shell_step) {
     memset(g_procs, 0, sizeof(g_procs));
+    memset(g_gantt, 0, sizeof(g_gantt));
     for (int c = 0; c < NUM_CPUS; c++) g_cpus[c] = {-1, 0, 0};
     mem_init();
-    proc_create("shell", -1, 1, nullptr, "shell_task");   // PID 1: the shell task, runs forever
+    // PID 1: the shell task, never exits. With shell_step it sleeps (BLOCKED) between commands.
+    proc_create("shell", -1, 1, shell_step, "shell_step");
 }
 
 // One call = one real tick period. Honors pause / step.

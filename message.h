@@ -1,6 +1,7 @@
 // message.h - the ONE IPC message format used by every task (shell, modules, kernel).
-// Agree on this as a team and freeze it early. NOT used yet by the skeleton:
-// the IPC mailboxes are the next piece to build (see README).
+// Frozen: change only with the team lead's approval. New types are only ever APPENDED at the
+// end of the enum, so existing values never change.
+// The FS_* types come from the proposal; the implemented module hook uses MOD_CMD / MOD_REPLY.
 #pragma once
 #include <cstdint>
 
@@ -12,7 +13,9 @@ enum MsgType : uint8_t {
     // module -> kernel (kernel calls: dst_pid = 0)
     KERN_MEM_ALLOC, KERN_TRACE, KERN_METRICS,
     // shell <-> any module (generic command / reply)
-    MOD_CMD, MOD_REPLY
+    MOD_CMD, MOD_REPLY,
+    // shell -> any process: plain text typed with `send <pid> <text>` (wakes a WAITing script)
+    USER_MSG
 };
 
 struct Message {

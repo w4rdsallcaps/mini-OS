@@ -26,6 +26,10 @@ struct PCB {
     int       mem_blocks;        // blocks held (kept up to date by the memory manager)
     int       mailbox_len;       // messages waiting (kept up to date by IPC)
     char      metrics[METRICS_TEXT];   // module's line for `top` (set through KERN_METRICS)
+    // scripted workloads (workload.cpp); script_id = -1 for every other process
+    int       script_id;         // which script it follows
+    int       script_pc;         // index of the current script step
+    int       script_left;       // WORK: ticks left in this step; WAIT: 1 once announced
 };
 
 struct CPU {
@@ -41,7 +45,8 @@ extern int      g_steps_left;
 extern CPU      g_cpus[NUM_CPUS];
 
 // ---- kernel API ----
-void kernel_init();
+// Creates PID 1, the shell task. shell_step = the shell's step function (nullptr = plain process).
+void kernel_init(TaskStep shell_step = nullptr);
 void kernel_clock();                                   // one call = one real tick period
 // returns PID; -1 = process table full; -2 = not enough memory blocks
 int  proc_create(const char* name, int burst, int mem_blocks = 1,
@@ -50,10 +55,15 @@ bool proc_kill(int pid);
 PCB* proc_find(int pid);
 PCB* proc_table();
 void proc_block(PCB* p, const char* waiting_for);      // RUNNING/READY -> BLOCKED
-void proc_wake(PCB* p);                                // BLOCKED -> READY
+void proc_wake(PCB* p, const char* reason = "message arrived");   // BLOCKED -> READY
+int  rq_snapshot(int* out, int max);                   // copies the ready queue (front first); returns count
+char pid_char(int pid);                                // one character per PID ('.' = 0), for mem / gantt
 
 // ---- trace log (fixed-size circular buffer) ----
 void trace_log(const char* fmt, ...);
 void trace_enable(bool on);
 bool trace_enabled();
 void trace_dump(int n);
+
+// ---- Gantt chart: which PID ran on each CPU, for the last GANTT_LEN ticks ----
+void gantt_print(int n);
