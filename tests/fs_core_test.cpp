@@ -88,6 +88,16 @@ int main() {
     fs_delete("fat");
     check("delete big file frees everything", used() == 0);
 
+    // truncate frees chain and resets size while keeping directory entry
+    fs_create("trunc");
+    int tr = fs_find("trunc");
+    check("write 100 bytes before truncate", fs_write_at(tr, 0, big, 100) == 100 && used() == 2);
+    check("truncate valid file -> FS_OK", fs_truncate(tr) == FS_OK);
+    check("truncate frees blocks and resets size",
+          used() == 0 && fs_dir_entry(tr)->size == 0 && fs_dir_entry(tr)->first_block == -1);
+    check("truncated file remains writable", fs_write_at(tr, 0, "ok", 2) == 2 && fs_dir_entry(tr)->size == 2);
+    check("truncate invalid index -> ERR_NOTFOUND", fs_truncate(-1) == ERR_NOTFOUND);
+
     printf("\n%s (%d failed)\n", g_fail == 0 ? "ALL TESTS PASSED" : "SOME TESTS FAILED", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

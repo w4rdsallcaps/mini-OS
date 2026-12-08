@@ -21,6 +21,7 @@ void fs_format();                                    // wipe the whole RAM-disk
 int  fs_create(const char* name);                    // FS_OK / ERR_EXISTS / ERR_DIRFULL / ERR_NAME
 int  fs_delete(const char* name);                    // frees the whole block chain
 int  fs_rename(const char* oldn, const char* newn);  // FS_OK / ERR_NOTFOUND / ERR_EXISTS / ERR_NAME
+int  fs_truncate(int dir_idx);                       // free block chain and reset size to 0
 int  fs_find(const char* name);                      // directory index, or ERR_NOTFOUND
 int  fs_read_at(int dir_idx, int offset, char* buf, int max);         // bytes read
 int  fs_write_at(int dir_idx, int offset, const char* data, int len); // bytes written / ERR_NOSPACE

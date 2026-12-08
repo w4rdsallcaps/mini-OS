@@ -101,9 +101,31 @@ void gantt_print(int n) {
     uint32_t first = g_ticks - (uint32_t)n + 1;
     printf("Gantt chart, ticks %u..%u (1 column = 1 tick, '.' = idle, '|' = every 10th tick)\n",
            first, g_ticks);
+
+    // Tick-number ruler aligned with the 6-char "CPU%d  " prefix and '|' marks below
+    char ruler[GANTT_LEN + 16];
+    memset(ruler, ' ', sizeof(ruler));
+    int ruler_len = 0;
+    int next_free = 0;
+    for (uint32_t t = first; t <= g_ticks; t++) {
+        if (t % 10 != 0) continue;
+        int col = (int)(t - first);
+        if (col < next_free) continue;
+        char num[16];
+        int len = snprintf(num, sizeof(num), "%u", t);
+        if (len > 0 && len < (int)sizeof(num) && col + len < (int)sizeof(ruler)) {
+            memcpy(ruler + col, num, (size_t)len);
+            if (col + len > ruler_len) ruler_len = col + len;
+            next_free = col + len + 1;
+        }
+    }
+    ruler[ruler_len] = '\0';
+    if (ruler_len > 0) printf("      %s\n", ruler);
+
     printf("      ");
     for (uint32_t t = first; t <= g_ticks; t++) putchar(t % 10 == 0 ? '|' : ' ');
     printf("\n");
+
     int seen[32], nseen = 0;                             // distinct PIDs shown (for the legend)
     for (int c = 0; c < NUM_CPUS; c++) {
         printf("CPU%d  ", c);
@@ -116,12 +138,17 @@ void gantt_print(int n) {
         }
         printf("\n");
     }
-    printf("Legend:");
-    for (int i = 0; i < nseen; i++) {
-        PCB* p = proc_find(seen[i]);
-        printf(" %c=%s(PID %d)", pid_char(seen[i]), p ? p->name : "?", seen[i]);
+
+    if (nseen == 0) {
+        printf("Legend: (all idle)\n");
+    } else {
+        printf("Legend:");
+        for (int i = 0; i < nseen; i++) {
+            PCB* p = proc_find(seen[i]);
+            printf(" %c=%s(PID %d)", pid_char(seen[i]), p ? p->name : "?", seen[i]);
+        }
+        printf("\n");
     }
-    printf("\n");
 }
 
 // ============================================================ process table

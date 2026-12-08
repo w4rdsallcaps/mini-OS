@@ -7,10 +7,13 @@
 #include "fs_telemetry.h"
 #include "module.h"
 #include "ipc.h"
+#include "config.h"
 
-static const int FS_RAMDISK_KBLOCKS = 32;
+static const int FS_RAMDISK_KBLOCKS =
+    (FS_NUM_BLOCKS * FS_BLOCK_SIZE + MEM_BLOCK_SIZE - 1) / MEM_BLOCK_SIZE;
 static const int FS_CHUNK_MAX       = (int)sizeof(Message::payload) - 1;
 static const int FS_MAP_ROW         = 32;
+static const int FS_LS_LINE_MAX     = 60;
 
 static int g_inited_pid = -1;
 static int g_ops        = 0;
@@ -221,26 +224,54 @@ static void do_read(PCB& self, const Message& req) {
 // ---------- Directory & Disk Inspection Handlers ----------
 
 static void do_list(PCB& self, const Message& req) {
-    send_reply(self, req, 0, 0, 1, "NAME             SIZE   FIRST_BLK");
-
-    int line = 1, count = 0;
+    const DirEntry* active[FS_MAX_FILES];
+    int count = 0;
     for (int i = 0; i < FS_MAX_FILES; i++) {
         const DirEntry* e = fs_dir_entry(i);
-        if (!e || !e->in_use) continue;
-        char size[16], first[12], buf[64];
-        snprintf(size, sizeof(size), "%d B", e->size);
-        if (e->first_block < 0) snprintf(first, sizeof(first), "-");
-        else                    snprintf(first, sizeof(first), "%d", e->first_block);
-        snprintf(buf, sizeof(buf), "%-16.15s %-6s %s", e->name, size, first);
-        send_reply(self, req, 0, line++, 1, buf);
-        count++;
+        if (e && e->in_use) active[count++] = e;
     }
 
-    int files = 0, used = 0, total = 0;
-    fs_stats(&files, &used, &total);
+    if (count == 0) {
+        send_reply(self, req, 0, 0, 0, "");
+        return;
+    }
+
+    if (req.arg1 == 1) {
+        send_reply(self, req, 0, 0, 1, "NAME             SIZE   FIRST_BLK");
+        for (int i = 0; i < count; i++) {
+            const DirEntry* e = active[i];
+            char size[16], first[12], buf[64];
+            snprintf(size, sizeof(size), "%d B", e->size);
+            if (e->first_block < 0) snprintf(first, sizeof(first), "-");
+            else                    snprintf(first, sizeof(first), "%d", e->first_block);
+            snprintf(buf, sizeof(buf), "%-16.15s %-6s %s", e->name, size, first);
+            send_reply(self, req, 0, i + 1, (i + 1 < count) ? 1 : 0, buf);
+        }
+        return;
+    }
+
     char buf[64];
-    if (count == 0) snprintf(buf, sizeof(buf), "(no files) %d/%d blocks used", used, total);
-    else            snprintf(buf, sizeof(buf), "%d file(s), %d/%d blocks used", count, used, total);
+    int len = 0;
+    int line = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        const char* name = active[i]->name;
+        int nlen = (int)strlen(name);
+        if (nlen > FS_LS_LINE_MAX) nlen = FS_LS_LINE_MAX;
+
+        if (len > 0 && len + 2 + nlen > FS_LS_LINE_MAX) {
+            send_reply(self, req, 0, line++, 1, buf);
+            len = 0;
+            buf[0] = '\0';
+        }
+        if (len > 0) {
+            buf[len++] = ' ';
+            buf[len++] = ' ';
+        }
+        memcpy(buf + len, name, (size_t)nlen);
+        len += nlen;
+        buf[len] = '\0';
+    }
     send_reply(self, req, 0, line, 0, buf);
 }
 
@@ -260,8 +291,10 @@ static void do_map(PCB& self, const Message& req) {
         send_reply(self, req, 0, row++, 1, buf);
     }
 
+    int used = used_blocks();
     char buf[64];
-    snprintf(buf, sizeof(buf), "used %d/%d blocks", used_blocks(), FS_NUM_BLOCKS);
+    snprintf(buf, sizeof(buf), "used %d/%d blocks (%d/%d B)",
+             used, FS_NUM_BLOCKS, used * FS_BLOCK_SIZE, FS_NUM_BLOCKS * FS_BLOCK_SIZE);
     send_reply(self, req, 0, row, 0, buf);
 }
 
@@ -279,12 +312,21 @@ static void do_stat(PCB& self, const Message& req) {
 static void fs_step(PCB& self) {
     if (g_inited_pid != self.pid) {
         g_inited_pid = self.pid;
-        int r = kern_mem_alloc(self, FS_RAMDISK_KBLOCKS);
+        if (kern_mem_alloc(self, FS_RAMDISK_KBLOCKS) != 0) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "fs init failed: need %d free memory block(s)", FS_RAMDISK_KBLOCKS);
+            kern_trace(self, msg);
+            kern_metrics(self, msg);
+            self.burst_left = 0;
+            return;
+        }
         fs_format();
         fs_files_reset();
         g_ops = 0;
-        kern_trace(self, r == 0 ? "fs started: RAM-disk 128 blocks x 64 B ready"
-                                : "fs started: RAM-disk memory request failed");
+        char msg[64];
+        snprintf(msg, sizeof(msg), "fs started: RAM-disk %d blocks x %d B ready",
+                 FS_NUM_BLOCKS, FS_BLOCK_SIZE);
+        kern_trace(self, msg);
         report(self, "INIT");
     }
 

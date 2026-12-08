@@ -58,6 +58,6 @@ void mem_print() {
     PCB* t = proc_table();
     for (int i = 0; i < MAX_PROCS; i++)
         if (t[i].in_use && t[i].mem_blocks > 0)
-            printf("  PID %-3d %-*s %2d block(s)  map char '%c'\n", t[i].pid, MAX_NAME, t[i].name,
-                   t[i].mem_blocks, owner_char(t[i].pid));
+            printf("  PID %-3d %-*s %2d block(s)  map char '%c'\n",
+                   t[i].pid, MAX_NAME, t[i].name, t[i].mem_blocks, owner_char(t[i].pid));
 }

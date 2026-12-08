@@ -6,7 +6,6 @@
 #include "ipc.h"
 #include <cstdio>
 #include <cstring>
-#include <cctype>
 
 static int g_handled = 0;
 static int g_inited_pid = -1;
@@ -23,14 +22,14 @@ static void demo_step(PCB& self) {
     if (ipc_receive(self.pid, &m, true) != 1) return;  // nothing waiting: now BLOCKED, step ends
     if (m.type != MOD_CMD) return;
 
+    m.payload[sizeof(m.payload) - 1] = '\0';
     char reply[64];
-    if (strncmp(m.payload, "echo", 4) == 0) {
-        const char* text = m.payload + 4;
-        while (*text == ' ') text++;
-        snprintf(reply, sizeof(reply), "ECHO: ");
-        size_t n = strlen(reply);
-        for (const char* c = text; *c && n < sizeof(reply) - 1; c++) reply[n++] = (char)toupper((unsigned char)*c);
-        reply[n] = '\0';
+    const char* p = m.payload;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "echo", 4) == 0 && (p[4] == '\0' || p[4] == ' ' || p[4] == '\t')) {
+        const char* text = p + 4;
+        while (*text == ' ' || *text == '\t') text++;
+        snprintf(reply, sizeof(reply), "%s", text);
     } else {
         snprintf(reply, sizeof(reply), "handled %d message(s) so far", g_handled);
     }

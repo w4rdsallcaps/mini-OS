@@ -64,7 +64,7 @@ The open-file table tracks active file sessions independently of the on-disk dir
 | `FS_MAX_OPEN` | `16` | Maximum simultaneous open file descriptors (`fd` range `0..15`) |
 | `FS_MODE_RDWR` | `0` | Read and write; `offset` starts at `0` (default sent by `fs_shell`) |
 | `FS_MODE_READ` | `1` | Read-only; `offset` starts at `0` |
-| `FS_MODE_WRITE` | `2` | Write-only; `offset` starts at `0` |
+| `FS_MODE_WRITE` | `2` | Write-only; truncates existing content, `offset` starts at `0` (returns `ERR_BUSY` if file is already open) |
 | `FS_MODE_APPEND` | `3` | Write-only; `offset` starts at the file's current `DirEntry::size` |
 
 ### `OpenFile` Struct

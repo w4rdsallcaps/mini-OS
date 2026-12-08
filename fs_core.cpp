@@ -110,6 +110,15 @@ int fs_rename(const char* oldn, const char* newn) {
     return FS_OK;
 }
 
+// Truncate = free the file's block chain and reset its size to 0.
+int fs_truncate(int dir_idx) {
+    if (dir_idx < 0 || dir_idx >= FS_MAX_FILES || !g_dir[dir_idx].in_use) return ERR_NOTFOUND;
+    free_chain(g_dir[dir_idx].first_block);
+    g_dir[dir_idx].first_block = -1;
+    g_dir[dir_idx].size = 0;
+    return FS_OK;
+}
+
 // Read up to 'max' bytes starting at byte 'offset'. Returns bytes read (0 at/after end of file).
 int fs_read_at(int dir_idx, int offset, char* buf, int max) {
     if (dir_idx < 0 || dir_idx >= FS_MAX_FILES || !g_dir[dir_idx].in_use) return ERR_NOTFOUND;

@@ -26,9 +26,11 @@ int fs_open(const char* name, int mode) {
     if (mode < FS_MODE_RDWR || mode > FS_MODE_APPEND) return ERR_BADFD;
     int idx = fs_find(name);
     if (idx < 0) return ERR_NOTFOUND;
+    if (mode == FS_MODE_WRITE && fs_is_open(idx)) return ERR_BUSY;
 
     for (int fd = 0; fd < FS_MAX_OPEN; fd++) {
         if (!g_open[fd].in_use) {
+            if (mode == FS_MODE_WRITE) fs_truncate(idx);
             g_open[fd].in_use  = true;
             g_open[fd].dir_idx = idx;
             g_open[fd].mode    = mode;

@@ -1,50 +1,82 @@
 # Solus OS - v0.2
 
-## Build
-Windows (MSYS2 UCRT64 / MinGW g++), from this folder:
-  g++ -std=c++17 -Wall -Wextra -O2 -o solus.exe *.cpp
-  ./solus.exe
-Linux/macOS (testing): make
-Test programs go in tests/ (each has its own main(), so they must not sit next to the main sources).
+Microkernel OS simulator in C++17 featuring a multi-CPU Round Robin scheduler, fixed-block memory manager, mailbox IPC, pluggable module hook, and an isolated user-space RAM-disk file system (`fs_server`).
+
+## Build and Run
+
+### Windows (MSYS2 UCRT64)
+```bash
+g++ -std=c++17 -Wall -Wextra -O2 -o solus.exe *.cpp
+./solus.exe
+```
+
+### Windows (Standalone for PowerShell / Command Prompt)
+Build with `-static` so `solus.exe` runs in PowerShell without requiring MSYS2 DLLs on `PATH`:
+```powershell
+g++ -std=c++17 -Wall -Wextra -O2 -static -o solus.exe *.cpp
+.\solus.exe
+```
+
+### Linux / macOS
+```bash
+make
+./solus
+```
+
+The build must finish with zero warnings and zero errors. All `.cpp` files in the root folder are compiled automatically; test programs live inside `tests/` (each has its own `main()`).
 
 ## Files
-config.h        named constants (TICK_RATE_HZ, NUM_CPUS, TIME_QUANTUM, MEM_BLOCKS, MBOX_SIZE, GANTT_LEN ...)
-message.h       the IPC message struct + message types (frozen; new types are only appended)
-platform.*      Windows vs Linux keyboard/sleep/time
-kernel.*        timer, PCB table, Round Robin scheduler, trace log, proc_block / proc_wake, Gantt history
-workload.*      scripted workloads (WORK n / WAIT / LOOP), started with `spawn <script>`
-mem.*           fixed-block memory manager, `mem`
-ipc.*           mailboxes, ipc_send / ipc_receive, kernel calls (kern_trace, kern_metrics, kern_mem_alloc)
-module.*        module hook: register, `run <module>`, command routing
-demo_module.*   example module (echo / count) showing the pattern fs_server must follow
-shell.*         line editor, commands, the shell task (PID 1), shell_poll() collects module replies
-main.cpp        simulation loop
+
+- `config.h` — named system constants (`TICK_RATE_HZ`, `NUM_CPUS`, `TIME_QUANTUM`, `MEM_BLOCKS`, `MBOX_SIZE`, `GANTT_LEN`, ...)
+- `message.h` — frozen IPC `Message` struct and `MsgType` enum
+- `platform.*` — Windows vs. POSIX keyboard polling, console ANSI setup, sleep, and monotonic clock
+- `kernel.*` — timer tick clock, PCB table, Round Robin scheduler, circular trace log, `proc_block` / `proc_wake`, Gantt history
+- `workload.*` — scripted workloads (`WORK n` / `WAIT` / `LOOP`), started with `spawn <script>`
+- `mem.*` — fixed-block kernel memory manager (`64 x 256 B`), `mem`
+- `ipc.*` — per-process circular mailboxes (`ipc_send` / `ipc_receive`) and kernel calls (`kern_trace`, `kern_metrics`, `kern_mem_alloc`)
+- `module.*` — generic module registry and `run <module>` launcher
+- `demo_module.*` — example IPC module (verbatim `echo`, `count`)
+- `fs_core.*` — RAM-disk storage (`128 x 64 B` blocks), free-block bitmap, FAT next-block links, and directory table
+- `fs_files.*` — open-file table (`16` fds), open modes (`RDWR`, `READ`, `WRITE`, `APPEND`), and per-fd offsets
+- `fs_server.*` — user-space file system server task (`"fs"`), handles `FS_*` IPC requests and reports telemetry
+- `fs_shell.*` — file-system shell commands, multi-chunk `OPEN -> READ/WRITE -> CLOSE` sequences, and green/red `OK:`/`ERR:` response coloring
+- `fs_telemetry.*` — `KERN_TRACE` and `KERN_METRICS` wrappers for `fs_server`
+- `shell.*` — line editor, command parser, PID 1 shell task, `shell_poll()` reply collector, plain prompt/tables, and green/red command response coloring
+- `main.cpp` — simulation loop
+- `CHANGELOG.md` — structured history of functional fixes, UI improvements, and verification results
+- `BUGS_AND_FIXES.md` — technical root-cause and fix report for all v0.2 bugs and UX defects (defense study guide)
+- `TODO.md` — completed validation/UI checklist and remaining pre-defense verification checklist
+- `context_Dianne.md`, `context_Sioquim.md`, `file_system_shell_telemetry_integration_context.md`, `DEFENSE_SCRIPT_KINETH.md` — sub-team notes and defense guide
 
 ## Commands
-General   : help, clear, time, exit
-Processes : ps, ps <pid>, top, kill <pid>, gantt [n]
-            spawn <name> [burst] [blocks]   plain workload (default burst 10, 1 block)
-            spawn <script>                  scripted workload; `scripts` lists them (cpu, long, waiter, server)
-            send <pid> <text>               USER_MSG from the shell; wakes a process BLOCKED in WAIT
-Memory    : mem
-Debug     : trace [n], trace on|off, pause, step [n], resume
-Modules   : run [module], then the module's own commands (demo: echo, count)
 
-## The shell task (PID 1)
-The keyboard is read in main() (the console driver), so typing works even while paused.
-The shell task sleeps BLOCKED ("keyboard input") between commands; pressing Enter wakes it,
-it runs one tick and blocks again. While a module command is in progress it is BLOCKED on
-"reply:<module>" instead. So `ps` / `top` usually show the shell READY: your own Enter just woke it.
+- **General:** `help`, `clear`, `time`, `exit`
+- **Processes:** `ps`, `ps <pid>`, `top`, `kill <pid>`, `gantt [n]`, `scripts`, `spawn <name> [burst] [blocks]`, `spawn <script>`, `send <pid> <text>`
+- **Memory:** `mem`
+- **Debug:** `trace [n]`, `trace on|off`, `pause`, `step [n]`, `resume`
+- **Modules:** `run [module]` (e.g., `run fs`, `run demo`; `demo` adds `echo <text>` (prints text verbatim), `count`)
+- **File System** (start with `run fs` first): `touch <file>`, `rm <file>`, `mv <old> <new>`, `open <file>`, `close <fd>`, `write <file> <text>`, `cat <file>`, `ls [-l]`, `fsmap`, `fsstat`
 
-## How a module plugs in (for the module sub-team)
-1. Write a task function:  void fs_step(PCB& self)
-   - first tick: kern_mem_alloc / kern_metrics / kern_trace
-   - then:  Message m; if (ipc_receive(self.pid, &m, true) != 1) return;   // blocks when empty
-   - handle m (type MOD_CMD, full command line in m.payload), answer with ipc_reply_text(...)
-   - module commands are at most 63 characters (the shell refuses longer ones)
-2. Write register_fs_module() (see demo_module.cpp) and add it in modules_init() in module.cpp.
-3. New .cpp files are picked up automatically by the *.cpp build line and the Makefile.
+## Automated Tests
 
-## Still TODO
-- fs_server module (RAM-disk file system) and its shell commands (module sub-team)
-- register_fs_module() in modules_init() once fs_server exists
+Run from the repository root (outside Solus):
+
+```bash
+# 1. RAM-disk core unit tests
+g++ -std=c++17 -Wall -Wextra -O2 -o fs_test.exe tests/fs_core_test.cpp fs_core.cpp
+./fs_test.exe
+
+# 2. Open-file table unit tests
+g++ -std=c++17 -Wall -Wextra -O2 -o files_test.exe tests/test_fs_files.cpp fs_core.cpp fs_files.cpp
+./files_test.exe
+
+# 3. End-to-end shell + kernel + IPC + fs_server + UI integration tests
+g++ -std=c++17 -Wall -Wextra -O2 -I. tests/test_fs_ipc.cpp kernel.cpp mem.cpp ipc.cpp module.cpp demo_module.cpp fs_core.cpp fs_files.cpp fs_server.cpp fs_telemetry.cpp fs_shell.cpp shell.cpp workload.cpp -o ipc_test.exe
+./ipc_test.exe
+```
+
+## Change Tracking & Remaining Work
+
+- See [CHANGELOG.md](CHANGELOG.md) for tracked functional fixes, UI/readability improvements, and automated test results.
+- See [BUGS_AND_FIXES.md](BUGS_AND_FIXES.md) for step-by-step root-cause analysis, code fixes, and defense study notes for every v0.2 defect.
+- See [TODO.md](TODO.md) for completed items and the remaining pre-defense verification checklist.

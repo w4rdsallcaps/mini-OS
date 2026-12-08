@@ -80,6 +80,26 @@ int main() {
     check("read on write-only fd -> ERR_BADFD", fs_read(fd, buf, 5) == ERR_BADFD);
     fs_close(fd);
 
+    // ---- FS_MODE_WRITE truncates existing content and guards already-open files ----
+    fd = fs_open("data", FS_MODE_READ);
+    check("open 'data' read-only while testing write guard", fd >= 0);
+    check("FS_MODE_WRITE on already-open file -> ERR_BUSY", fs_open("data", FS_MODE_WRITE) == ERR_BUSY);
+    check("existing size preserved after rejected FS_MODE_WRITE", fs_dir_entry(idx)->size == tlen + 3);
+    fs_close(fd);
+
+    fd = fs_open("data", FS_MODE_WRITE);
+    check("FS_MODE_WRITE on closed multi-block file succeeds", fd >= 0);
+    check("FS_MODE_WRITE truncates size to 0 and frees blocks",
+          fs_dir_entry(idx)->size == 0 && fs_dir_entry(idx)->first_block == -1);
+    check("write 'hi' after truncate", fs_write(fd, "hi", 2) == 2);
+    check("new size is 2", fs_dir_entry(idx)->size == 2);
+    fs_close(fd);
+
+    fd = fs_open("data", FS_MODE_READ);
+    memset(buf, 0, sizeof(buf));
+    check("read back truncated file equals 'hi'", fs_read(fd, buf, 16) == 2 && strcmp(buf, "hi") == 0);
+    fs_close(fd);
+
     // ---- delete/rename guard info + fd reuse ----
     check("create 'b'", fs_create("b") == FS_OK);
     int fa = fs_open("data", FS_MODE_RDWR);
