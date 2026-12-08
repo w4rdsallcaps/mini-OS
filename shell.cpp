@@ -96,7 +96,7 @@ static void cmd_ps_all() {
     PCB* t = proc_table();
     for (int i = 0; i < MAX_PROCS; i++)
         if (t[i].in_use) {
-            char cpu[8];
+            char cpu[16];
             if (t[i].cpu >= 0) snprintf(cpu, sizeof(cpu), "%d", t[i].cpu); else snprintf(cpu, sizeof(cpu), "-");
             printf("%-4d %-*s %-8s %-4s %-10u %s\n", t[i].pid, MAX_NAME, t[i].name,
                    state_name(t[i].state), cpu, t[i].cpu_ticks, t[i].waiting_for);
